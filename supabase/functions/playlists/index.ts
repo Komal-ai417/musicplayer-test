@@ -11,16 +11,28 @@
 // ============================================================
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
-const CORS: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
+const CORS_BASE: Record<string, string> = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
 };
+/* CORS: '*' by default, but set the ALLOWED_ORIGINS secret
+   (comma-separated origins) to lock responses to your own origins. */
+function corsHeaders(req: Request): Record<string, string> {
+  const base: Record<string, string> = { ...CORS_BASE, 'Vary': 'Origin' };
+  const allow = (Deno.env.get('ALLOWED_ORIGINS') ?? '')
+    .split(',').map((s) => s.trim()).filter(Boolean);
+  if (!allow.length) return { ...base, 'Access-Control-Allow-Origin': '*' };
+  const origin = req.headers.get('origin') ?? '';
+  if (origin && allow.includes(origin)) {
+    return { ...base, 'Access-Control-Allow-Origin': origin };
+  }
+  return base;
+}
 
-const json = (data: unknown, status = 200, extra: Record<string, string> = {}) =>
+const json = (req: Request, data: unknown, status = 200, extra: Record<string, string> = {}) =>
   new Response(JSON.stringify(data), {
     status,
-    headers: { ...CORS, 'Content-Type': 'application/json', ...extra },
+    headers: { ...corsHeaders(req), 'Content-Type': 'application/json', ...extra },
   });
 
 const admin = () =>
@@ -50,14 +62,14 @@ function rateLimit(bucket: string, key: string, limit: number, windowMs: number)
 }
 
 Deno.serve(async (req) => {
-  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
+  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders(req) });
 
   const user = await caller(req);
-  if (!user) return json({ error: 'Not signed in.' }, 401);
+  if (!user) return json(req, { error: 'Not signed in.' }, 401);
 
   // 60 playlist operations / minute / user.
   const wait = rateLimit('playlists', user.id, 60, 60_000);
-  if (wait) return json({ error: 'Too many requests — try again in ' + wait + 's.' }, 429, { 'Retry-After': String(wait) });
+  if (wait) return json(req, { error: 'Too many requests — try again in ' + wait + 's.' }, 429, { 'Retry-After': String(wait) });
 
   const db = admin();
 
@@ -65,15 +77,15 @@ Deno.serve(async (req) => {
   if (req.method === 'GET') {
     const { data: playlists, error } = await db.from('playlists')
       .select('*').eq('user_id', user.id).order('created_at', { ascending: true });
-    if (error) return json({ error: 'Database error: ' + error.message }, 500);
+    if (error) return json(req, { error: 'Database error: ' + error.message }, 500);
     const ids = (playlists ?? []).map(p => p.id);
     const { data: links } = ids.length
       ? await db.from('playlist_songs').select('playlist_id, song_id, position').in('playlist_id', ids)
       : { data: [] };
-    return json({ playlists: playlists ?? [], links: links ?? [] });
+    return json(req, { playlists: playlists ?? [], links: links ?? [] });
   }
 
-  if (req.method !== 'POST') return json({ error: 'Method not allowed.' }, 405);
+  if (req.method !== 'POST') return json(req, { error: 'Method not allowed.' }, 405);
 
   const b = await req.json().catch(() => null);
   const op = b?.op;
@@ -86,56 +98,56 @@ Deno.serve(async (req) => {
 
   if (op === 'create') {
     const name = String(b.name ?? '').trim().slice(0, 100);
-    if (!name) return json({ error: 'Playlist needs a name.' }, 400);
+    if (!name) return json(req, { error: 'Playlist needs a name.' }, 400);
     const { data, error } = await db.from('playlists')
       .insert({ user_id: user.id, name }).select().single();
-    if (error) return json({ error: 'Could not create: ' + error.message }, 500);
-    return json({ playlist: data });
+    if (error) return json(req, { error: 'Could not create: ' + error.message }, 500);
+    return json(req, { playlist: data });
   }
 
   if (op === 'rename') {
     const pl = await ownPlaylist(String(b.id ?? ''));
-    if (!pl) return json({ error: 'Playlist not found (or not yours).' }, 404);
+    if (!pl) return json(req, { error: 'Playlist not found (or not yours).' }, 404);
     const name = String(b.name ?? '').trim().slice(0, 100);
-    if (!name) return json({ error: 'Playlist needs a name.' }, 400);
+    if (!name) return json(req, { error: 'Playlist needs a name.' }, 400);
     const { error } = await db.from('playlists').update({ name }).eq('id', pl.id);
-    if (error) return json({ error: 'Could not rename: ' + error.message }, 500);
-    return json({ ok: true });
+    if (error) return json(req, { error: 'Could not rename: ' + error.message }, 500);
+    return json(req, { ok: true });
   }
 
   if (op === 'delete') {
     const pl = await ownPlaylist(String(b.id ?? ''));
-    if (!pl) return json({ error: 'Playlist not found (or not yours).' }, 404);
+    if (!pl) return json(req, { error: 'Playlist not found (or not yours).' }, 404);
     const { error } = await db.from('playlists').delete().eq('id', pl.id);
-    if (error) return json({ error: 'Could not delete: ' + error.message }, 500);
-    return json({ ok: true });
+    if (error) return json(req, { error: 'Could not delete: ' + error.message }, 500);
+    return json(req, { ok: true });
   }
 
   if (op === 'add') {
     const pl = await ownPlaylist(String(b.playlist_id ?? ''));
-    if (!pl) return json({ error: 'Playlist not found (or not yours).' }, 404);
+    if (!pl) return json(req, { error: 'Playlist not found (or not yours).' }, 404);
     const { data: song } = await db.from('songs')
       .select('id').eq('id', String(b.song_id ?? '')).eq('user_id', user.id).maybeSingle();
-    if (!song) return json({ error: 'Song not found (or not yours).' }, 404);
+    if (!song) return json(req, { error: 'Song not found (or not yours).' }, 404);
     const { count } = await db.from('playlist_songs')
       .select('song_id', { count: 'exact', head: true }).eq('playlist_id', pl.id);
     const { error } = await db.from('playlist_songs')
       .insert({ playlist_id: pl.id, song_id: song.id, position: count ?? 0 });
     if (error) {
-      if (error.code === '23505') return json({ error: 'Already in this playlist.', duplicate: true }, 409);
-      return json({ error: 'Could not add: ' + error.message }, 500);
+      if (error.code === '23505') return json(req, { error: 'Already in this playlist.', duplicate: true }, 409);
+      return json(req, { error: 'Could not add: ' + error.message }, 500);
     }
-    return json({ ok: true });
+    return json(req, { ok: true });
   }
 
   if (op === 'remove') {
     const pl = await ownPlaylist(String(b.playlist_id ?? ''));
-    if (!pl) return json({ error: 'Playlist not found (or not yours).' }, 404);
+    if (!pl) return json(req, { error: 'Playlist not found (or not yours).' }, 404);
     const { error } = await db.from('playlist_songs')
       .delete().eq('playlist_id', pl.id).eq('song_id', String(b.song_id ?? ''));
-    if (error) return json({ error: 'Could not remove: ' + error.message }, 500);
-    return json({ ok: true });
+    if (error) return json(req, { error: 'Could not remove: ' + error.message }, 500);
+    return json(req, { ok: true });
   }
 
-  return json({ error: 'Unknown op.' }, 400);
+  return json(req, { error: 'Unknown op.' }, 400);
 });

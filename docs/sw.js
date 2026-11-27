@@ -9,13 +9,18 @@
    never live in a shared cache, and playback links expire.
    Strategy: stale-while-revalidate for the static shell,
    network-first for navigations with an offline fallback.
+   NOTE: all support libraries (supabase-js, jsmediatags) are
+   VENDORED under ./vendor/ and part of CORE, so the very first
+   visit already produces a fully offline-capable install.
    ============================================================ */
-const VERSION = 'om-v3';
+const VERSION = 'om-v4';
 const CORE = [
   './',
   './index.html',
   './style.css',
   './config.js',
+  './vendor/supabase.min.js',
+  './vendor/jsmediatags.min.js',
   './ui.js',
   './om-core.js',
   './functions.js',
@@ -34,11 +39,18 @@ const CORE = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(
-    caches.open(VERSION)
-      .then((c) => c.addAll(CORE))
-      .then(() => self.skipWaiting())
-  );
+  e.waitUntil((async () => {
+    const c = await caches.open(VERSION);
+    /* Per-asset caching with allSettled: one missing asset (a file
+       that 404s once) no longer fails the whole install — offline
+       support activates anyway and the missing item is fetched from
+       the network until the next deploy. */
+    await Promise.allSettled(CORE.map(async (u) => {
+      const res = await fetch(u, { cache: 'reload' });
+      if (res && res.ok) await c.put(u, res.clone());
+    }));
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', (e) => {

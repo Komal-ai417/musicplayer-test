@@ -51,10 +51,15 @@ function updateAdminNav(view) {
 }
 
 /* ---------- the users view (hooked into renderSongList) ---------- */
+let adminViewLoading = false;   // in-flight guard: renderSongList() can
+                                 // re-enter while the async list is loading
 function renderAdminView() {
   if (state.view.type !== 'admin-users') return false;
   if (!state.isAdmin) { showView({ type: 'all' }); return true; }
-  renderAdminViewAsync();   // fire-and-forget async load
+  if (adminViewLoading) return true;               // already fetching it
+  adminViewLoading = true;
+  renderAdminViewAsync()                           // fire-and-forget async load
+    .finally(() => { adminViewLoading = false; });
   return true;
 }
 
@@ -149,6 +154,7 @@ async function confirmDeleteUser(u) {
     '\u2022 ' + (u.song_count ?? 0) + ' audio file' + ((u.song_count ?? 0) === 1 ? '' : 's') + ' from the songs repository<br>' +
     '\u2022 any leftover uploads, playlists and library entries<br>' +
     '\u2022 the login account itself<br><br>' +
+    'Removed files leave the repository\u2019s current state immediately; git history is fully erased by the one-time purge step in SETUP-GUIDE.html (\u201CDeleting for real\u201D).<br>' +
     'There is no undo. The administrator account cannot be deleted.',
     'Delete ' + esc(u.email || 'account'), true);
   if (!ok) return;

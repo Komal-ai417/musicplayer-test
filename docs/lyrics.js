@@ -93,6 +93,7 @@ audioEl.addEventListener('timeupdate', () => updateLyricsSync(false));
 async function openLyricsPanel() {
   if (!lyricsPanel) return;
   lyricsPanel.hidden = false;
+  document.getElementById('btn-lyrics').setAttribute('aria-expanded', 'true');
   if (queuePanel && !queuePanel.hidden) queuePanel.hidden = true;
   if (eqPanel && !eqPanel.hidden) eqPanel.hidden = true;
   lyricsActive = -1;
@@ -111,7 +112,10 @@ async function openLyricsPanel() {
 
 document.getElementById('btn-lyrics').addEventListener('click', openLyricsPanel);
 const lpClose = lyricsPanel ? lyricsPanel.querySelector('.lp-close') : null;
-if (lpClose) lpClose.addEventListener('click', () => { lyricsPanel.hidden = true; });
+if (lpClose) lpClose.addEventListener('click', () => {
+  lyricsPanel.hidden = true;
+  document.getElementById('btn-lyrics').setAttribute('aria-expanded', 'false');
+});
 
 /* follow song changes when the panel is open */
 audioEl.addEventListener('play', () => { if (lyricsPanel && !lyricsPanel.hidden) openLyricsPanel(); });

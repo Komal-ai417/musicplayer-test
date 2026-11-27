@@ -6,6 +6,11 @@
 <title>Our Music</title>
 <meta name="description" content="Our own little music corner." />
 <meta name="theme-color" content="#000000" />
+<!-- Content-Security-Policy: scripts only from this site (all support
+     libraries are vendored under ./vendor/ — no CDN, no inline scripts,
+     so an injected script cannot run). Audio may stream from our
+     Supabase project; covers are inline data: images. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob: data: https://*.supabase.co; connect-src 'self' https://*.supabase.co; object-src 'none'; base-uri 'none'" />
 <link rel="manifest" href="./manifest.webmanifest" />
 <link rel="apple-touch-icon" href="./icon-192.png" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%231db954'%3E%3Cpath d='M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z'/%3E%3C/svg%3E" />
@@ -246,8 +251,8 @@
 <div id="menu-layer" hidden></div>
 <div id="modal-layer" hidden><div id="modal-card" role="dialog" aria-modal="true"></div></div>
 
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/jsmediatags@3.9.7/dist/jsmediatags.min.js"></script>
+<script src="./vendor/supabase.min.js"></script>
+<script src="./vendor/jsmediatags.min.js"></script>
 <script src="./config.js"></script>
 <script src="./ui.js"></script>
 <script src="./om-core.js"></script>

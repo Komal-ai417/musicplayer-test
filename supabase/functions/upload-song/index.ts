@@ -12,28 +12,49 @@
 // ============================================================
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
-const CORS: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
+const CORS_BASE: Record<string, string> = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
+/* CORS: '*' by default, but set the ALLOWED_ORIGINS secret
+   (comma-separated origins) to lock responses to your own origins. */
+function corsHeaders(req: Request): Record<string, string> {
+  const base: Record<string, string> = { ...CORS_BASE, 'Vary': 'Origin' };
+  const allow = (Deno.env.get('ALLOWED_ORIGINS') ?? '')
+    .split(',').map((s) => s.trim()).filter(Boolean);
+  if (!allow.length) return { ...base, 'Access-Control-Allow-Origin': '*' };
+  const origin = req.headers.get('origin') ?? '';
+  if (origin && allow.includes(origin)) {
+    return { ...base, 'Access-Control-Allow-Origin': origin };
+  }
+  return base;
+}
 
-const json = (data: unknown, status = 200, extra: Record<string, string> = {}) =>
+const json = (req: Request, data: unknown, status = 200, extra: Record<string, string> = {}) =>
   new Response(JSON.stringify(data), {
     status,
-    headers: { ...CORS, 'Content-Type': 'application/json', ...extra },
+    headers: { ...corsHeaders(req), 'Content-Type': 'application/json', ...extra },
   });
 
 const STAGING_BUCKET = 'song-staging';
 
 /* Only real audio extensions may enter the library. The browser filter
-   can be bypassed (curl / DevTools), so the server enforces this too —
-   and it also stops disguised executables (song.mp3.exe). */
+   can be bypassed (curl / DevTools), so the server enforces this too.
+   And because an extension alone proves nothing about the bytes, the
+   payload is ALSO magic-byte checked further below — a renamed
+   executable (song.mp3.exe, malware.mp3) never reaches the library. */
 const AUDIO_EXT = new Set(['mp3', 'm4a', 'flac', 'wav', 'ogg', 'oga', 'aac', 'opus', 'webm']);
 function fileExt(name: string): string | null {
   const m = name.toLowerCase().match(/\.([a-z0-9]{1,5})$/);
   return m ? m[1] : null;
 }
+
+/* The SAME strict data-URI allowlist the frontend uses (ui.js
+   SAFE_COVER_RE). Anything that doesn't match — including SVG, which
+   can carry scripts — is stored as null instead of being kept. This
+   makes the server-side validation as strong as the client's, rather
+   than relying on a startsWith('data:image/') prefix check. */
+const SAFE_COVER_RE = /^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
 
 const admin = () =>
   createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, {
@@ -68,23 +89,32 @@ async function ghApi(path: string, method = 'GET', body?: unknown) {
   if (!token || !owner || !repo) {
     return { status: 500, ok: false, data: { message: 'GITHUB_TOKEN / GITHUB_OWNER / GITHUB_REPO secrets are not all set (see setup guide, Step 5).' } };
   }
-  const res = await fetch('https://api.github.com' + path, {
-    method,
-    headers: {
-      Authorization: 'Bearer ' + token,
-      Accept: 'application/vnd.github+json',
-      'X-GitHub-Api-Version': '2022-11-28',
-      'User-Agent': 'our-music',
-      ...(body ? { 'Content-Type': 'application/json' } : {}),
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  let res: Response;
+  try {
+    res = await fetch('https://api.github.com' + path, {
+      method,
+      headers: {
+        Authorization: 'Bearer ' + token,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'our-music',
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    // network blip / DNS failure: report it like a bad status instead
+    // of throwing an opaque 500 from the runtime (and the caller's
+    // !ok paths below already clean up staging)
+    return { status: 0, ok: false, data: null };
+  }
   const data = res.status === 204 ? null : await res.json().catch(() => null);
   return { status: res.status, ok: res.ok, data };
 }
 
 function ghErr(status: number, data: any) {
   const m = data?.message ?? '';
+  if (status === 0) return 'Could not reach GitHub (network error). Wait a moment and try the upload again.';
   if (status === 401) return 'GitHub rejected the token (401). Generate a fresh one and update the GITHUB_TOKEN secret.';
   if (status === 403) return 'GitHub refused (403). The token needs "Contents: Read and write" access to the songs repo. ' + m;
   if (status === 404) return 'GitHub says not found (404). Check the GITHUB_OWNER / GITHUB_REPO / GITHUB_BRANCH secrets.';
@@ -102,16 +132,33 @@ async function removeStaging(path: string) {
   try { await admin().storage.from(STAGING_BUCKET).remove([path]); } catch { /* best effort */ }
 }
 
+/* ---------- audio magic bytes ----------
+   The extension is client-declared, so verify the payload actually
+   LOOKS like audio before it enters the library. Cheap header sniff —
+   generous (container formats vary), but a renamed .exe or script
+   will never pass. */
+function sniffsAsAudio(b: Uint8Array): boolean {
+  const ascii = (i: number, s: string) => s.split('').every((c, j) => b[i + j] === c.charCodeAt(0));
+  if (b.length >= 3 && ascii(0, 'ID3')) return true;                            // mp3 (tagged)
+  if (b.length >= 2 && b[0] === 0xFF && (b[1] & 0xE0) === 0xE0) return true;     // mp3 sync / ADTS aac
+  if (b.length >= 8 && ascii(4, 'ftyp')) return true;                            // m4a / mp4
+  if (b.length >= 4 && ascii(0, 'OggS')) return true;                            // ogg / opus
+  if (b.length >= 12 && ascii(0, 'RIFF') && ascii(8, 'WAVE')) return true;       // wav
+  if (b.length >= 4 && ascii(0, 'fLaC')) return true;                            // flac
+  if (b.length >= 4 && b[0] === 0x1A && b[1] === 0x45 && b[2] === 0xDF && b[3] === 0xA3) return true; // webm EBML
+  return false;
+}
+
 Deno.serve(async (req) => {
-  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
+  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders(req) });
 
   const user = await caller(req);
-  if (!user) return json({ error: 'Not signed in.' }, 401);
-  if (req.method !== 'POST') return json({ error: 'Method not allowed.' }, 405);
+  if (!user) return json(req, { error: 'Not signed in.' }, 401);
+  if (req.method !== 'POST') return json(req, { error: 'Method not allowed.' }, 405);
 
   // 8 uploads / minute / user — generous for humans, tight for scripts.
   const wait = rateLimit('upload', user.id, 8, 60_000);
-  if (wait) return json({ error: 'Too many uploads — try again in ' + wait + 's.' }, 429, { 'Retry-After': String(wait) });
+  if (wait) return json(req, { error: 'Too many uploads — try again in ' + wait + 's.' }, 429, { 'Retry-After': String(wait) });
 
   const b = await req.json().catch(() => null);
   const stagingPath = String(b?.staging_path ?? '');
@@ -122,12 +169,15 @@ Deno.serve(async (req) => {
     (Size and ownership are checked further below.) */
   const ext = fileExt(fileName);
   if (!ext || !AUDIO_EXT.has(ext)) {
-    return json({ error: 'That file type isn\u2019t allowed \u2014 upload mp3, m4a, flac, wav, ogg, aac or opus audio.' }, 415);
+    await removeStaging(stagingPath);   // the browser staged the file before calling us
+    return json(req, { error: 'That file type isn\u2019t allowed \u2014 upload mp3, m4a, flac, wav, ogg, aac or opus audio.' }, 415);
   }
 
   if (!stagingPath.startsWith(user.id + '/') || stagingPath.includes('..') ||
       !/^[A-Za-z0-9._\-\/]+$/.test(stagingPath)) {
-    return json({ error: 'Invalid staging path.' }, 400);
+    // deliberately NO removeStaging here: the path failed validation, so it
+    // must never be used in a delete call (it could point at another user's object)
+    return json(req, { error: 'Invalid staging path.' }, 400);
   }
 
   const db = admin();
@@ -137,24 +187,31 @@ Deno.serve(async (req) => {
   const cap = cfg?.max_songs_per_user ?? 200;
 
   if (fileSize > maxMb * 1024 * 1024) {
-    return json({ error: 'File is over the ' + maxMb + ' MB per-song limit.' }, 413);
+    await removeStaging(stagingPath);
+    return json(req, { error: 'File is over the ' + maxMb + ' MB per-song limit.' }, 413);
   }
   const { count } = await db.from('songs')
     .select('id', { count: 'exact', head: true }).eq('user_id', user.id);
   if ((count ?? 0) >= cap) {
-    return json({ error: 'You\u2019ve reached the limit of ' + cap + ' songs. Delete a few first.' }, 422);
+    await removeStaging(stagingPath);
+    return json(req, { error: 'You\u2019ve reached the limit of ' + cap + ' songs. Delete a few first.' }, 422);
   }
 
   // 1) pull the bytes out of private staging (service role bypasses RLS)
   const { data: blob, error: dlErr } = await db.storage.from(STAGING_BUCKET).download(stagingPath);
   if (dlErr || !blob) {
     await removeStaging(stagingPath);
-    return json({ error: 'Could not read the uploaded file from staging: ' + (dlErr?.message ?? 'missing') }, 500);
+    return json(req, { error: 'Could not read the uploaded file from staging: ' + (dlErr?.message ?? 'missing') }, 500);
   }
   const bytes = new Uint8Array(await blob.arrayBuffer());
   if (bytes.length === 0 || bytes.length > maxMb * 1024 * 1024) {
     await removeStaging(stagingPath);
-    return json({ error: 'File is empty or over the ' + maxMb + ' MB limit.' }, 413);
+    return json(req, { error: 'File is empty or over the ' + maxMb + ' MB limit.' }, 413);
+  }
+  if (!sniffsAsAudio(bytes)) {
+    // renamed executable / arbitrary bytes: never enter the library
+    await removeStaging(stagingPath);
+    return json(req, { error: 'That file doesn\u2019t look like real audio (its contents failed the audio check).' }, 415);
   }
 
   // 2) base64-encode (chunked)
@@ -184,7 +241,7 @@ Deno.serve(async (req) => {
   }
   if (!put.ok) {
     await removeStaging(stagingPath);
-    return json({ error: ghErr(put.status, put.data) }, 502);
+    return json(req, { error: ghErr(put.status, put.data) }, 502);
   }
 
   // 4) database row
@@ -199,7 +256,7 @@ Deno.serve(async (req) => {
     duration_sec: Number.isFinite(Number(b?.duration_sec)) ? Math.round(Number(b.duration_sec)) : null,
     file_path: target,
     file_size: bytes.length,
-    cover_data: typeof b?.cover_data === 'string' && b.cover_data.startsWith('data:image/')
+    cover_data: (typeof b?.cover_data === 'string' && SAFE_COVER_RE.test(b.cover_data))
       ? b.cover_data.slice(0, 300000) : null,
     lyrics: lyrics && lyrics.trim() ? lyrics : null,
   }).select().single();
@@ -212,9 +269,9 @@ Deno.serve(async (req) => {
         { message: 'Rollback orphan: ' + title, sha: meta.data.sha, branch: gh.branch });
     }
     await removeStaging(stagingPath);
-    return json({ error: 'Uploaded to GitHub, but saving to the library failed: ' + insErr.message }, 500);
+    return json(req, { error: 'Uploaded to GitHub, but saving to the library failed: ' + insErr.message }, 500);
   }
 
   await removeStaging(stagingPath);
-  return json({ song });
+  return json(req, { song });
 });

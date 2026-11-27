@@ -8,7 +8,10 @@
 function playlistSongs(plId) {
   return state.plLinks
     .filter(l => l.playlist_id === plId)
-    .sort((a, b) => a.position - b.position)
+    /* position, then song id as a stable tiebreaker: until the DB-side
+       atomic position trigger is deployed, two parallel adds can land
+       the same position — the order must still be deterministic. */
+    .sort((a, b) => a.position - b.position || String(a.song_id).localeCompare(String(b.song_id)))
     .map(l => state.songs.find(s => s.id === l.song_id))
     .filter(Boolean);
 }

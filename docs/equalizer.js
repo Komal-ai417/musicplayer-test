@@ -5,7 +5,9 @@
      <audio> -> preamp gain -> 10 peaking filters -> destination
    The graph is created lazily, the FIRST time the user turns the
    EQ on (creating it earlier would needlessly route playback
-   through Web Audio on every device).
+   through Web Audio on every device), and the element is only
+   captured once the context is confirmed RUNNING — an element
+   routed into a context that never starts is frozen mid-song.
    The stream Edge Function already sends CORS headers on every
    response, so the audio element can fetch cross-origin bytes in
    CORS mode and Web Audio stays untainted:
@@ -48,31 +50,71 @@ let eqSource = null;
 let eqPreampNode = null;
 let eqFilterNodes = [];
 
-function eqInitGraph() {
+/* The audio element stays routed through the context FOREVER once
+   captured — even while the EQ is OFF. A suspended context therefore
+   stalls playback entirely, so it must be revived on every cue we
+   can get (gesture, tab visible again, play button). */
+function eqTryResume() {
+  if (eqCtx && eqCtx.state === 'suspended') eqCtx.resume().catch(() => {});
+}
+
+/* Bounded wait for 'running'. resume() can stay pending forever on
+   devices without a usable audio output, and we must never capture
+   the element into such a context. */
+function eqWaitRunning(ctx, ms) {
+  return new Promise(resolve => {
+    if (ctx.state === 'running') return resolve(true);
+    let settled = false;
+    const finish = ok => { if (!settled) { settled = true; clearTimeout(timer); resolve(ok); } };
+    const timer = setTimeout(() => finish(false), ms);
+    ctx.addEventListener('statechange', () => { if (ctx.state === 'running') finish(true); });
+    Promise.resolve(ctx.resume()).then(() => { if (ctx.state === 'running') finish(true); }).catch(() => {});
+  });
+}
+
+async function eqInitGraph() {
   if (eqCtx) return true;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return false;
+  let ctx;
+  try { ctx = new AC(); } catch { return false; }
+  if (!await eqWaitRunning(ctx, 900)) {
+    /* Never started -> the element was NOT captured; close the orphan
+       context and leave playback completely untouched. */
+    try { ctx.close(); } catch { /* already closed */ }
+    return false;
+  }
   try {
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return false;
-    eqCtx = new AC();
-    eqSource = eqCtx.createMediaElementSource(eqAudioEl);
-    eqPreampNode = eqCtx.createGain();
+    eqCtx = ctx;
+    eqSource = ctx.createMediaElementSource(eqAudioEl);
+    eqPreampNode = ctx.createGain();
     eqPreampNode.gain.value = 1;
 
     eqFilterNodes = EQ_BANDS.map(hz => {
-      const f = eqCtx.createBiquadFilter();
+      const f = ctx.createBiquadFilter();
       f.type = 'peaking';
       f.frequency.value = hz;
       f.Q.value = 1.0;
       f.gain.value = 0;
       return f;
     });
-    // series chain: preamp -> f0 -> f1 -> ... -> f9 -> destination
+    // series chain: source -> preamp -> f0 -> f1 -> ... -> f9 -> destination
+    // The source MUST feed the chain: an unconnected MediaElementSource
+    // stalls the element's pipeline — the song freezes while the element
+    // still reports "playing" (fixed 2026-11-27, see equalizer-playback.spec.js).
     eqPreampNode.connect(eqFilterNodes[0]);
     for (let i = 1; i < eqFilterNodes.length; i++) eqFilterNodes[i - 1].connect(eqFilterNodes[i]);
-    eqFilterNodes[eqFilterNodes.length - 1].connect(eqCtx.destination);
+    eqFilterNodes[eqFilterNodes.length - 1].connect(ctx.destination);
+    eqSource.connect(eqPreampNode);
+    // revive on OS-driven suspensions (backgrounded tab, device quirks)
+    ctx.addEventListener('statechange', eqTryResume);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) eqTryResume(); });
+    eqAudioEl.addEventListener('play', eqTryResume);
     return true;
   } catch {
-    eqCtx = null;
+    /* Practically unreachable — but never leave the element captured
+       into a dead end: bridge the source straight to the output. */
+    try { if (eqSource && eqCtx) eqSource.connect(eqCtx.destination); } catch { /* nothing more to try */ }
     return false;
   }
 }
@@ -97,14 +139,16 @@ function eqSave() {
 
 async function eqSetOn(on) {
   if (on) {
-    if (!eqInitGraph()) {
-      toast('This browser doesn\u2019t support the equalizer.', 'warn', 5000);
+    if (!await eqInitGraph()) {
+      /* The graph was never built, so the <audio> element was NOT
+         captured — playback continues completely untouched. */
+      eqState.on = false;
+      eqSave();
+      eqRenderPanel();
+      document.getElementById('btn-eq').classList.remove('on');
+      toast('The equalizer couldn\u2019t start on this device \u2014 playback continues unchanged.', 'warn', 5000);
       return;
     }
-    // fire-and-forget: resume() can stay pending on devices without an
-    // audio output; the UI must never block on it (a later gesture
-    // retries via the pointerdown listener below)
-    eqCtx.resume().catch(() => {});
   }
   eqState.on = !!on;
   eqApply();
@@ -193,6 +237,8 @@ function eqRenderPanel() {
 
 document.getElementById('btn-eq').addEventListener('click', async () => {
   eqPanel.hidden = !eqPanel.hidden;
+  document.getElementById('btn-eq').setAttribute('aria-expanded', String(!eqPanel.hidden));
+  document.getElementById('btn-eq').setAttribute('aria-pressed', String(eqState.on));
   if (!eqPanel.hidden) {
     if (queuePanel && !queuePanel.hidden) queuePanel.hidden = true;
     if (lyricsPanel && !lyricsPanel.hidden) lyricsPanel.hidden = true;
@@ -200,14 +246,27 @@ document.getElementById('btn-eq').addEventListener('click', async () => {
   }
 });
 const eqClose = eqPanel ? eqPanel.querySelector('.eq-close') : null;
-if (eqClose) eqClose.addEventListener('click', () => { eqPanel.hidden = true; });
+if (eqClose) eqClose.addEventListener('click', () => {
+  eqPanel.hidden = true;
+  document.getElementById('btn-eq').setAttribute('aria-expanded', 'false');
+});
 const eqToggleBtn = eqPanel ? eqPanel.querySelector('.eq-toggle') : null;
 if (eqToggleBtn) eqToggleBtn.addEventListener('click', () => eqSetOn(!eqState.on));
 
 /* If the context exists and was suspended by the OS (tab background),
-   resume it on a user gesture so the EQ keeps working. */
+   resume it on a user gesture. This must run even while the EQ is OFF:
+   the audio element stays routed through the context forever, and a
+   suspended context stalls playback entirely. */
 document.addEventListener('pointerdown', () => {
-  if (eqState.on && eqCtx && eqCtx.state === 'suspended') {
-    eqCtx.resume().catch(() => {});
-  }
+  eqTryResume();
 }, true);
+
+/* Reflect the persisted state on the toolbar button at load, and if
+   the EQ was ON when the page was last closed, rebuild the graph at
+   the first playback. eqInitGraph only captures a RUNNING context,
+   so this can never stall the song it accompanies. */
+document.getElementById('btn-eq').classList.toggle('on', eqState.on);
+document.getElementById('btn-eq').setAttribute('aria-pressed', String(eqState.on));
+eqAudioEl.addEventListener('playing', function eqRestoreOnLoad() {
+  if (eqState.on && !eqCtx) eqSetOn(true);
+}, { once: true });

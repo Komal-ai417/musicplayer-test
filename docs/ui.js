@@ -126,7 +126,38 @@ function closeMenu() {
 }
 
 /* ---------- modal ---------- */
-function closeModal() { $('#modal-layer').hidden = true; $('#modal-card').innerHTML = ''; }
+/* One keyboard helper for every modal: Escape cancels, Tab cycles
+   inside the dialog (focus trap), so keyboard users never get
+   stranded behind an aria-modal layer. */
+let modalKeydown = null;
+function wireModalKeys(card, onCancel) {
+  modalKeydown = (e) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      onCancel();
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return; // inputs manage their own keys
+    const focusable = [...card.querySelectorAll('button, input, textarea, select, a[href]')]
+      .filter(el => !el.disabled);
+    if (!focusable.length) return;
+    const first = focusable[0], last = focusable[focusable.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  };
+  document.addEventListener('keydown', modalKeydown, true);
+}
+function unwireModalKeys() {
+  if (modalKeydown) { document.removeEventListener('keydown', modalKeydown, true); modalKeydown = null; }
+}
+
+function closeModal() {
+  $('#modal-layer').hidden = true;
+  $('#modal-card').innerHTML = '';
+  unwireModalKeys();
+}
 
 function confirmModal(title, bodyHtml, okText = 'OK', danger = false) {
   return new Promise(resolve => {
@@ -139,6 +170,9 @@ function confirmModal(title, bodyHtml, okText = 'OK', danger = false) {
         '<button class="btn ' + (danger ? 'btn-danger' : 'btn-primary') + '" data-x="1">' + esc(okText) + '</button>' +
       '</div>';
     $('#modal-layer').hidden = false;
+    const cancelBtn = card.querySelector('[data-x="0"]');
+    if (cancelBtn) cancelBtn.focus();       // keyboard users land on the safe choice
+    wireModalKeys(card, () => { closeModal(); resolve(false); });
     $$('[data-x]', card).forEach(b => b.addEventListener('click', () => {
       closeModal(); resolve(b.dataset.x === '1');
     }));
@@ -161,6 +195,7 @@ function promptModal(title, bodyHtml, placeholder = '', initial = '') {
     $('#modal-layer').hidden = false;
     inp.focus(); inp.select();
     const done = v => { closeModal(); resolve(v); };
+    wireModalKeys(card, () => done(null));
     $$('[data-x]', card).forEach(b => b.addEventListener('click', () => done(b.dataset.x === '1' ? inp.value.trim() : null)));
     inp.addEventListener('keydown', e => {
       if (e.key === 'Enter') done(inp.value.trim());
@@ -186,6 +221,7 @@ function textareaModal(title, bodyHtml, initial = '', placeholder = '') {
     $('#modal-layer').hidden = false;
     ta.focus();
     const done = v => { closeModal(); resolve(v); };
+    wireModalKeys(card, () => done(null));
     $$('[data-x]', card).forEach(b => b.addEventListener('click', () => {
       done(b.dataset.x === '1' ? ta.value : null);
     }));
@@ -195,6 +231,28 @@ function textareaModal(title, bodyHtml, initial = '', placeholder = '') {
     });
   });
 }
+
+/* ---------- global Escape handling ----------
+   Esc closes the context menu and the queue/lyrics/equalizer panels.
+   Modals wire their own Escape (see wireModalKeys) — skip while one
+   is open, and never hijack typing in a field. */
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (!$('#modal-layer').hidden) return;
+  const t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+  closeMenu();
+  let closed = false;
+  for (const id of ['queue-panel', 'lyrics-panel', 'eq-panel']) {
+    const p = document.getElementById(id);
+    if (p && !p.hidden) { p.hidden = true; closed = true; }
+  }
+  for (const btnId of ['btn-queue', 'btn-lyrics', 'btn-eq']) {
+    const b = document.getElementById(btnId);
+    if (b) b.setAttribute('aria-expanded', 'false');
+  }
+  if (closed) e.preventDefault();
+});
 
 /* ---------- cover art helpers ---------- */
 /* Only strict base64 data:image URIs are ever rendered. The regex's

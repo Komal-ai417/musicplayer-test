@@ -43,6 +43,7 @@ beforeEach(() => {
   f.gh.files.clear();
   f.gh.failMethod = null;
   f.gh.failStatus = 0;
+  f.gh.fetchThrows = false;
 
   f.authUsers.set(USER2, { id: USER2, email: 'member@example.test' });
   f.tokens.set('tok-user', USER2);
@@ -142,6 +143,81 @@ describe('songs: delete op regression', () => {
     const res = await call('POST', { token: 'tok-user', body: { op: 'delete', id: 's-other-1' } });
     expect(res.status).toBe(404);
     expect(f.gh.files.size).toBe(1);
+  });
+
+  /* ---- V2: only a 404 metadata miss may fall through to the row
+     delete. Any other GitHub failure must keep the row so the delete
+     stays retryable (otherwise the audio file is orphaned forever). ---- */
+  it('meta GET 403 (rate limit) -> 502, row KEPT (retryable), file KEPT', async () => {
+    const p = `songs/${USER2}/170000000000-morning-walk.mp3`;
+    f.gh.files.add(p);
+    f.gh.failMethod = 'GET'; f.gh.failStatus = 403;
+    const res = await call('POST', { token: 'tok-user', body: { op: 'delete', id: 's-own-1' } });
+    expect(res.status).toBe(502);
+    expect(f.songs.find((s) => s.id === 's-own-1')).toBeDefined();
+    expect(f.gh.files.has(p)).toBe(true);
+    const put = await res.json();
+    expect(put.error).toMatch(/403/);
+  });
+
+  it('meta GET 500 -> 502, row KEPT', async () => {
+    f.gh.files.add(`songs/${USER2}/170000000000-morning-walk.mp3`);
+    f.gh.failMethod = 'GET'; f.gh.failStatus = 500;
+    const res = await call('POST', { token: 'tok-user', body: { op: 'delete', id: 's-own-1' } });
+    expect(res.status).toBe(502);
+    expect(f.songs.find((s) => s.id === 's-own-1')).toBeDefined();
+  });
+
+  it('network throws during meta GET -> 502 (no opaque 500), row KEPT', async () => {
+    f.gh.files.add(`songs/${USER2}/170000000000-morning-walk.mp3`);
+    f.gh.fetchThrows = true;
+    const res = await call('POST', { token: 'tok-user', body: { op: 'delete', id: 's-own-1' } });
+    expect(res.status).toBe(502);
+    expect(f.songs.find((s) => s.id === 's-own-1')).toBeDefined();
+    const d = await res.json();
+    expect(d.error).toMatch(/network/i);
+  });
+
+  it('meta GET 404 (file already gone) -> row deleted, 200', async () => {
+    const res = await call('POST', { token: 'tok-user', body: { op: 'delete', id: 's-own-1' } });
+    expect(res.status).toBe(200);
+    expect(f.songs.find((s) => s.id === 's-own-1')).toBeUndefined();
+  });
+
+  it('GitHub DELETE fails -> 502, row KEPT', async () => {
+    const p = `songs/${USER2}/170000000000-morning-walk.mp3`;
+    f.gh.files.add(p);
+    f.gh.failMethod = 'DELETE'; f.gh.failStatus = 403;
+    const res = await call('POST', { token: 'tok-user', body: { op: 'delete', id: 's-own-1' } });
+    expect(res.status).toBe(502);
+    expect(f.songs.find((s) => s.id === 's-own-1')).toBeDefined();
+    expect(f.gh.files.has(p)).toBe(true);
+  });
+});
+
+describe('songs: stream-url (short-lived, owner-bound links)', () => {
+  it('mints a link that carries the owner uid and expires within 15 minutes', async () => {
+    const res = await call('POST', { token: 'tok-user', body: { op: 'stream-url', id: 's-own-1' } });
+    expect(res.status).toBe(200);
+    const d = await res.json();
+    expect(d.url).toContain('u=' + USER2);
+    expect(d.expires_at - Math.floor(Date.now() / 1000)).toBeLessThanOrEqual(15 * 60);
+    expect(d.expires_at - Math.floor(Date.now() / 1000)).toBeGreaterThan(0);
+  });
+
+  it('does not leak stream-url fields for another user\'s song', async () => {
+    const res = await call('POST', { token: 'tok-user', body: { op: 'stream-url', id: 's-other-1' } });
+    expect(res.status).toBe(404);
+  });
+});
+
+describe('songs: GET list payload hygiene', () => {
+  it('does not ship file_path / file_size (internal layout stays private)', async () => {
+    const res = await call('GET', { token: 'tok-user' });
+    const d = await res.json();
+    expect(d.songs).toHaveLength(1);
+    expect(d.songs[0].file_path).toBeUndefined();
+    expect(d.songs[0].file_size).toBeUndefined();
   });
 });
 

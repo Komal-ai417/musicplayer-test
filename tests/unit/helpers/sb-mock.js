@@ -19,12 +19,13 @@ export function createFixture() {
     playlists: [],
     playlistSongs: [],
     storageTree: {},            // bucket -> { name: null | subtree }
+    storageBlobs: new Map(),    // staging path -> Uint8Array (download mock)
     appConfig: { id: 1, invite_code: 'TESTCODE', max_songs_per_user: 200, max_upload_mb: 20 },
     calls: {
       gh: [], authDeletes: [], rpc: [], storageList: [], storageRemove: [],
     },
-    errors: { rpc: null, storageRemove: null, storageList: null, authDelete: null, listUsers: null },
-    gh: { files: new Set(), failMethod: null, failStatus: 0 },
+    errors: { rpc: null, storageRemove: null, storageList: null, storageDownload: null, authDelete: null, listUsers: null },
+    gh: { files: new Set(), failMethod: null, failStatus: 0, fetchThrows: false },
     rpcImpl: null,              // optional custom rpc override
   };
   f.client = () => makeClient(f);
@@ -44,6 +45,7 @@ function makeClient(f) {
       neq(col, val) { st.filters.push([col, val, false]); return chain; },
       order() { return chain; },
       maybeSingle() { st.maybeSingle = true; return chain; },
+      single() { st.maybeSingle = true; return chain; },   // insert().select().single()
       delete() { st.isDelete = true; return chain; },
       insert(row) { st.isInsert = row; return chain; },
       update(vals) { st.isUpdate = vals; return chain; },
@@ -101,9 +103,15 @@ function makeClient(f) {
           f.calls.storageRemove.push([...paths]);
           if (f.errors.storageRemove) return { error: { message: f.errors.storageRemove } };
           removeFromTree(f.storageTree[bucket], paths);
+          for (const p of paths) f.storageBlobs.delete(String(p));
           return { error: null };
         },
-        download: async () => ({ data: null, error: { message: 'not used in these tests' } }),
+        download: async (path) => {
+          if (f.errors.storageDownload) return { data: null, error: { message: f.errors.storageDownload } };
+          const bytes = f.storageBlobs.get(String(path));
+          if (!bytes) return { data: null, error: { message: 'Object not found: ' + path } };
+          return { data: new Blob([bytes]), error: null };
+        },
         upload: async () => ({ data: null, error: { message: 'not used in these tests' } }),
       }),
     },
@@ -111,7 +119,10 @@ function makeClient(f) {
 }
 
 function runQuery(f, st) {
-  const rows = f[st.table] ?? [];
+  // app_config is a single fixture OBJECT, not an array like the other tables
+  const rows = st.table === 'app_config'
+    ? (f.appConfig ? [f.appConfig] : [])
+    : (f[st.table] ?? []);
   const filtered = rows.filter((r) => st.filters.every(([col, val, wantEq]) =>
     wantEq ? r[col] === val : r[col] !== val));
 
@@ -130,6 +141,7 @@ function runQuery(f, st) {
   if (st.isInsert) {
     const row = { ...st.isInsert };
     f[st.table] = [...rows, row];
+    if (st.maybeSingle) return { data: row, error: null };   // insert().select().single()
     return { data: [row], error: null };
   }
   if (st.isUpdate) {
@@ -198,6 +210,7 @@ function removeFromTree(root, paths) {
 /* ---------- GitHub fetch mock ---------- */
 export function ghFetchFactory(f) {
   return async function ghFetch(url, opts = {}) {
+    if (f.gh.fetchThrows) throw new Error('simulated network failure');
     const method = (opts.method || 'GET').toUpperCase();
     const u = String(url);
     f.calls.gh.push({ method, url: u, body: opts.body ?? null });
@@ -206,12 +219,23 @@ export function ghFetchFactory(f) {
       return json({ message: 'simulated GitHub failure (' + f.gh.failStatus + ')' }, f.gh.failStatus);
     }
     const m = u.match(/^https:\/\/api\.github\.com\/repos\/([^/]+)\/([^/]+)\/contents\/(.+?)(?:\?|$)/);
-    if (!m) return json({ message: 'unexpected url ' + u }, 500);
+    if (!m) {
+      // raw.githubusercontent.com: only the stream function hits this;
+      // make it fail so the Contents-API fallback is exercised
+      if (u.startsWith('https://raw.githubusercontent.com/')) {
+        return json({ message: 'Not Found' }, 404);
+      }
+      return json({ message: 'unexpected url ' + u }, 500);
+    }
     const p = decodeURIComponent(m[3]);
 
     if (method === 'GET') {
       if (!f.gh.files.has(p)) return json({ message: 'Not Found' }, 404);
       return json({ name: p, sha: 'sha:' + p }, 200);
+    }
+    if (method === 'PUT') {
+      f.gh.files.add(p);
+      return json({ content: { path: p } }, 201);
     }
     if (method === 'DELETE') {
       if (!f.gh.files.has(p)) return json({ message: 'Not Found' }, 404);
@@ -252,10 +276,10 @@ export function resetInFlight() {
   if (globalThis.__om_del instanceof Set) globalThis.__om_del.clear();
 }
 
-export function makeRequest(method, { token, body } = {}) {
+export function makeRequest(method, { token, body, url } = {}) {
   const headers = {};
   if (token) headers.Authorization = 'Bearer ' + token;
-  return new Request('https://test.supabase.co/functions/v1/x', {
+  return new Request(url ?? 'https://test.supabase.co/functions/v1/x', {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),

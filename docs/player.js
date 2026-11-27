@@ -277,7 +277,10 @@ audioEl.addEventListener('play', () => setPlayIcon(true));
 audioEl.addEventListener('pause', () => setPlayIcon(false));
 audioEl.addEventListener('ratechange', updateMediaPosition);
 audioEl.addEventListener('ended', () => {
-  if (priming || !audioEl.duration) return;   // the 0-duration primer clip must not advance the queue
+  if (priming) return;                                 // the 0-duration primer clip must not advance the queue
+  if (audioEl.src === SILENCE_SRC) return;              // same guard, belt and braces
+  /* A missing/NaN duration (rare broken metadata) must NOT stop
+     auto-advance forever — the queue moves on regardless. */
   playNext(true);
 });
 
@@ -421,9 +424,13 @@ function queueRemove(songId) {
 
 document.getElementById('btn-queue').addEventListener('click', () => {
   queuePanel.hidden = !queuePanel.hidden;
-  renderQueuePanel();
+  document.getElementById('btn-queue').setAttribute('aria-expanded', String(!queuePanel.hidden));
+  if (!queuePanel.hidden) renderQueuePanel();
 });
-queuePanel.querySelector('#qp-close').addEventListener('click', () => { queuePanel.hidden = true; });
+queuePanel.querySelector('#qp-close').addEventListener('click', () => {
+  queuePanel.hidden = true;
+  document.getElementById('btn-queue').setAttribute('aria-expanded', 'false');
+});
 
 /* ============================================================
    Mobile autoplay unlock: iOS/Android only allow playback that is

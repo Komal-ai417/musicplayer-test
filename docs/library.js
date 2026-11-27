@@ -125,7 +125,10 @@ function refreshAll() {
 
 /* ---------- song context menu ---------- */
 function openSongMenu(s, x, y) {
-  const items = [{ header: esc(s.title) }];
+  /* openMenu renders headers with textContent (already injection-safe),
+     so the RAW title must be passed — pre-escaping it here would show
+     "Rock &amp; Roll" in the menu (double-escape). */
+  const items = [{ header: s.title }];
   if (state.playlists.length) {
     for (const pl of state.playlists) {
       const inIt = state.plLinks.some(l => l.playlist_id === pl.id && l.song_id === s.id);

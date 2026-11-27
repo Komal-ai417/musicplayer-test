@@ -113,7 +113,7 @@ describe('delete-user Edge Function', () => {
 /* ---------- frontend secret hygiene ---------- */
 describe('frontend hygiene', () => {
   const docs = readdirSync(fileURLToPath(new URL('../../docs', import.meta.url)))
-    .filter((f) => f.endsWith('.js'));
+    .filter((f) => f.endsWith('.js') && !f.startsWith('vendor'));   // vendored libs are third-party code, not ours
 
   it('no service-role key or admin secret ever appears in shipped JS', () => {
     for (const file of docs) {
@@ -153,18 +153,39 @@ describe('service worker', () => {
     expect(sw).toMatch(/req\.method\s*!==\s*'GET'/);
   });
 
+  it('install survives a single missing asset (per-asset allSettled, not addAll)', () => {
+    expect(sw).not.toMatch(/addAll\(/);
+    expect(sw).toMatch(/Promise\.allSettled/);
+  });
+
+  it('vendors the support libraries so first visit = fully offline shell', () => {
+    expect(sw).toContain('./vendor/supabase.min.js');
+    expect(sw).toContain('./vendor/jsmediatags.min.js');
+  });
+
   it('index.html references the manifest, icons and every script', () => {
     const html = read('../../docs/index.html');
     for (const needle of [
       'manifest.webmanifest', 'icon-192.png',
       './om-core.js', './equalizer.js', './lyrics.js', './sort.js', './browse.js', './admin.js',
+      './vendor/supabase.min.js', './vendor/jsmediatags.min.js',
     ]) {
       expect(html).toContain(needle);
     }
+    // no CDN scripts anymore: everything is self-hosted + version-pinned
+    expect(html).not.toMatch(/<script[^>]+src="https?:\/\//);
     // app.js registers the service worker
     expect(read('../../docs/app.js')).toMatch(/serviceWorker/);
     expect(existsSync(fileURLToPath(new URL('../../docs/icon-512.png', import.meta.url)))).toBe(true);
     expect(existsSync(fileURLToPath(new URL('../../docs/icon-512-maskable.png', import.meta.url)))).toBe(true);
+    expect(existsSync(fileURLToPath(new URL('../../docs/vendor/supabase.min.js', import.meta.url)))).toBe(true);
+    expect(existsSync(fileURLToPath(new URL('../../docs/vendor/jsmediatags.min.js', import.meta.url)))).toBe(true);
+  });
+
+  it('index.html ships a Content-Security-Policy (scripts only self)', () => {
+    const html = read('../../docs/index.html');
+    expect(html).toMatch(/http-equiv="Content-Security-Policy"/);
+    expect(html).toMatch(/script-src 'self'/);
   });
 
   it('429 responses get a friendly message', () => {
@@ -182,4 +203,89 @@ describe('Edge Function rate limits', () => {
       expect(src).toMatch(/Retry-After/);
     });
   }
+});
+
+/* ---------- regression locks for the v4 audit fixes ---------- */
+describe('v4 audit fixes (locked in)', () => {
+  it('songs delete falls through to the row delete ONLY on meta 404 (V2)', () => {
+    const src = read('../../supabase/functions/songs/index.ts');
+    expect(src).toMatch(/meta\.status === 404/);
+    // the old buggy shape must not come back
+    expect(src).not.toMatch(/if \(meta\.ok && meta\.data\?\.sha\)/);
+  });
+
+  it('playback links are short-lived and owner-bound (V3)', () => {
+    const src = read('../../supabase/functions/songs/index.ts');
+    expect(src).toMatch(/15 \* 60/);
+    expect(src).not.toMatch(/6 \* 3600/);
+    expect(src).toMatch(/hmacHex\(user\.id \+ ':' \+ song\.file_path \+ ':' \+ exp\)/);
+    const st = read('../../supabase/functions/stream/index.ts');
+    expect(st).toMatch(/searchParams\.get\('u'\)/);
+    expect(st).toMatch(/hmacHex\(u \+ ':' \+ p \+ ':' \+ e\)/);
+    expect(st).toMatch(/STREAM_SIGNING_SECRET/);
+  });
+
+  it('stream rate limit trusts the LAST xff entry, not the spoofable first (V8)', () => {
+    const src = read('../../supabase/functions/stream/index.ts');
+    expect(src).toMatch(/split\(','\)\.pop\(\)/);
+    expect(src).not.toMatch(/split\(','\)\[0\]/);
+  });
+
+  it('upload-song validates cover art with the strict regex + magic bytes (V5)', () => {
+    const src = stripJsComments(read('../../supabase/functions/upload-song/index.ts'));
+    expect(src).toMatch(/SAFE_COVER_RE/);
+    expect(src).toContain('data:image\\/(?:jpeg|jpg|png|webp|gif);base64');
+    expect(src).not.toMatch(/startsWith\('data:image\/'\)/);   // the weak prefix check must be gone from CODE
+    expect(src).toMatch(/sniffsAsAudio/);
+  });
+
+  it('delete-user GET uses head:true counts, never full-table loads (V7)', () => {
+    const src = read('../../supabase/functions/delete-user/index.ts');
+    expect(src).toMatch(/count: 'exact', head: true/);
+    expect(src).not.toMatch(/from\('songs'\)\.select\('user_id'\)/);
+  });
+
+  it('every Edge Function ghApi catches network throws (B3)', () => {
+    for (const fn of ['songs', 'upload-song', 'delete-user']) {
+      const src = read(`../../supabase/functions/${fn}/index.ts`);
+      expect(src, fn).toMatch(/\} catch \{/);
+      expect(src, fn).toMatch(/status: 0, ok: false/);
+    }
+  });
+
+  it('menu headers are passed RAW (rendered via textContent — no double escape) (B1)', () => {
+    const src = read('../../docs/library.js');
+    expect(src).toMatch(/\{ header: s\.title \}/);
+    expect(src).not.toMatch(/header: esc\(/);
+  });
+
+  it('boot guards against a missing supabase library instead of a blank screen (B6)', () => {
+    const src = read('../../docs/app.js');
+    expect(src).toMatch(/window\.supabase\.createClient !== 'function'/);
+  });
+
+  it('playlist ordering has a deterministic tiebreaker (B4)', () => {
+    const src = read('../../docs/playlists.js');
+    expect(src).toMatch(/localeCompare/);
+  });
+
+  it('ended auto-advance no longer dies on a NaN duration (B9)', () => {
+    const src = read('../../docs/player.js');
+    expect(src).not.toMatch(/priming \|\| !audioEl\.duration\) return/);
+  });
+
+  it('the keep-awake workflow fails loudly when secrets are missing', () => {
+    const yml = read('../../.github/workflows/main.yml');
+    expect(yml).toMatch(/SUPABASE_URL/);
+    expect(yml).toMatch(/::error::/);
+    expect(yml).toMatch(/--fail|exit 1/);
+  });
+
+  it('CORS is restrictable via ALLOWED_ORIGINS in every function', () => {
+    for (const fn of ['songs', 'upload-song', 'playlists', 'stream', 'delete-user']) {
+      const src = read(`../../supabase/functions/${fn}/index.ts`);
+      expect(src, fn).toMatch(/ALLOWED_ORIGINS/);
+      expect(src, fn).toMatch(/Vary.*Origin/);
+    }
+  });
 });

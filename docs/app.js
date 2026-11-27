@@ -158,10 +158,15 @@ document.getElementById('btn-logout').addEventListener('click', async () => {
   await state.sb.auth.signOut();
 });
 
-/* search */
+/* search — debounced (~120 ms): rendering rebuilds the whole song
+   list, so per-keystroke re-renders are wasted work while typing */
+let searchTimer = null;
 document.getElementById('search-input').addEventListener('input', e => {
   state.search = e.target.value;
-  renderSongList();
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    if (searchTimer) { searchTimer = null; renderSongList(); }
+  }, 120);
 });
 
 /* retry button */
@@ -291,6 +296,19 @@ function showAuth() {
     toast('Back online.', 'ok', 2200));
 
   if (!isConfigured()) { show('setup-screen'); return; }
+
+  /* The Supabase library is vendored (./vendor/supabase.min.js) and
+     served same-origin, but if it still failed to load (file corrupt,
+     old cached copy), createClient would throw and the user would get
+     a permanently blank screen. Say something useful instead. */
+  if (!window.supabase || typeof window.supabase.createClient !== 'function') {
+    show('setup-screen');
+    const h = document.querySelector('#setup-screen h1');
+    const p = document.querySelector('#setup-screen p');
+    if (h) h.textContent = 'The app didn\u2019t load completely';
+    if (p) p.innerHTML = 'A supporting file failed to load. Reload the page — and if it keeps happening, clear the site data (browser settings) or re-download the site files and upload them again.';
+    return;
+  }
 
   state.sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
