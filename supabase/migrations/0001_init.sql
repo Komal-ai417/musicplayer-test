@@ -1,13 +1,11 @@
 -- ============================================================
--- 0001_init.sql — Our Music base schema (RECONSTRUCTION)
+-- 0001_init.sql — Our Music base schema
 --
 -- WHAT THIS IS
 --   The complete base schema the application is built on: tables,
 --   row-level security policies, the song-staging storage bucket and
---   its policies, and the invite-code sign-up trigger. The app's
---   security model lives here, so the repo now ships it for
---   AUDITABILITY and for FRESH installs (run this first, then the
---   dated migrations in order).
+--   its policies, and the invite-code sign-up trigger. Run this first
+--   on fresh installs, followed by the remaining migrations in order.
 --
 -- WHEN *NOT* TO RUN IT
 --   If your Supabase project already has the Our Music tables
@@ -39,10 +37,9 @@ create table if not exists public.songs (
   file_path    text not null,          -- songs/<uid>/<ts>-<slug>.<ext> (GitHub)
   file_size    bigint,
   cover_data   text,                   -- strict data:image/*;base64 URI (regex-checked server-side)
-  lyrics       text,                   -- plain text or LRC (added by 20261109000000_add_lyrics.sql)
+  lyrics       text,                   -- plain text or LRC
   created_at   timestamptz not null default now()
 );
--- (If the table predates the lyrics migration, that migration adds the column.)
 
 create index if not exists songs_user_idx on public.songs (user_id, created_at desc);
 

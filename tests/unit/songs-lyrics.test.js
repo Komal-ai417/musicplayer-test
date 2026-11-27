@@ -145,7 +145,7 @@ describe('songs: delete op regression', () => {
     expect(f.gh.files.size).toBe(1);
   });
 
-  /* ---- V2: only a 404 metadata miss may fall through to the row
+  /* ---- Only a 404 metadata miss may fall through to the row
      delete. Any other GitHub failure must keep the row so the delete
      stays retryable (otherwise the audio file is orphaned forever). ---- */
   it('meta GET 403 (rate limit) -> 502, row KEPT (retryable), file KEPT', async () => {

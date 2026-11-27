@@ -1,11 +1,7 @@
 /* ============================================================
-   Regression suite (2026-11-27): the equalizer must never stall
-   playback. The original bug: eqInitGraph() built the filter chain
-   but never connected the MediaElementSource into it, so turning
-   the EQ ON rerouted the <audio> element into a dead end — the
-   song froze (element reporting paused=false) and only a page
-   refresh recovered it. These tests watch the real media clock
-   through every EQ interaction.
+   Equalizer playback tests: verify that enabling, adjusting,
+   toggling, and persisting the Web Audio equalizer keeps the
+   <audio> media clock advancing without stalling playback.
    ============================================================ */
 import { test, expect } from '@playwright/test';
 

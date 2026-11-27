@@ -7,9 +7,8 @@ jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
-      # Fail FAST and LOUDLY when the repo secrets are not configured.
-      # Previously this job "succeeded" silently with a 401 ping, which
-      # meant the free project still paused and nobody knew why.
+      # Require Supabase secrets before pinging so missing credentials fail the job
+      # rather than turning into an unauthenticated 401 request.
       - name: Check that the repo secrets are configured
         run: |
           missing=0

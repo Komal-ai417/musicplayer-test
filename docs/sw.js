@@ -41,10 +41,8 @@ const CORE = [
 self.addEventListener('install', (e) => {
   e.waitUntil((async () => {
     const c = await caches.open(VERSION);
-    /* Per-asset caching with allSettled: one missing asset (a file
-       that 404s once) no longer fails the whole install — offline
-       support activates anyway and the missing item is fetched from
-       the network until the next deploy. */
+    /* Cache each asset via allSettled so a single 404 does not abort
+       installation; any missed asset falls back to the network. */
     await Promise.allSettled(CORE.map(async (u) => {
       const res = await fetch(u, { cache: 'reload' });
       if (res && res.ok) await c.put(u, res.clone());
@@ -85,7 +83,7 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // static assets (same origin or the two CDN scripts): stale-while-revalidate
+  // static assets (same-origin or cdn.jsdelivr.net): stale-while-revalidate
   const isStatic = url.origin === self.location.origin || url.hostname === 'cdn.jsdelivr.net';
   if (!isStatic) return;
 

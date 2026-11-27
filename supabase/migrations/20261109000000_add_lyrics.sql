@@ -1,5 +1,5 @@
 -- ============================================================
--- Our Music v3 : lyrics column
+-- Lyrics column for songs
 -- Run in Supabase SQL Editor. Safe to re-run anytime.
 --
 -- Adds optional lyrics to each song. Accepted formats:

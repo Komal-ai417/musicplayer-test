@@ -1,14 +1,10 @@
 /* ============================================================
    Static wiring assertions for docs/equalizer.js.
 
-   The 2026-11-27 bug: eqInitGraph() connected preamp -> filters ->
-   destination but NEVER connected the MediaElementSource into the
-   chain. The captured <audio> element fed a dead end, so Chromium
-   froze its media pipeline: the song stalled with paused=false and
-   only a page reload recovered it. The e2e suite
-   (equalizer-playback.spec.js) covers the live behaviour; these
-   source-level guards make the wiring impossible to regress
-   silently.
+   Ensures the MediaElementSource is wired into the preamp and
+   filter chain, the <audio> element is only captured once the
+   AudioContext is running, and toggling the EQ off flattens
+   gains without suspending or closing the shared context.
    ============================================================ */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -20,7 +16,7 @@ const src = readFileSync(path.resolve(__dirname, '../../docs/equalizer.js'), 'ut
 
 describe('equalizer graph wiring', () => {
   it('connects the media element source into the filter chain', () => {
-    // the exact statement that was missing
+    // source must feed the preamp node
     expect(src).toContain('eqSource.connect(eqPreampNode)');
   });
 

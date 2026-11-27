@@ -1,5 +1,5 @@
 -- ============================================================
--- Our Music v3 : transactional user-data cleanup for the
+-- Transactional user-data cleanup for the
 -- "delete-user" Edge Function (administrator-only deletion).
 -- Run in Supabase SQL Editor. Safe to re-run anytime.
 --

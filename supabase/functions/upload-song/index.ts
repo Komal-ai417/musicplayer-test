@@ -49,11 +49,9 @@ function fileExt(name: string): string | null {
   return m ? m[1] : null;
 }
 
-/* The SAME strict data-URI allowlist the frontend uses (ui.js
+/* Strict data-URI allowlist matching the frontend (ui.js
    SAFE_COVER_RE). Anything that doesn't match — including SVG, which
-   can carry scripts — is stored as null instead of being kept. This
-   makes the server-side validation as strong as the client's, rather
-   than relying on a startsWith('data:image/') prefix check. */
+   can carry scripts — is stored as null instead of being kept. */
 const SAFE_COVER_RE = /^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
 
 const admin = () =>

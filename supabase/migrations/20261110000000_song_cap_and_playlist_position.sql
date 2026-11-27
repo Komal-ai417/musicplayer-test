@@ -1,5 +1,5 @@
 -- ============================================================
--- 20261110000000_song_cap_and_playlist_position.sql
+-- Song cap and atomic playlist position triggers
 --
 -- Makes two upload-song/playlists guarantees EXACT at the database
 -- level (the Edge Function's check-then-insert can race):

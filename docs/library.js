@@ -202,8 +202,7 @@ function handleFiles(fileList) {
   if (!files.length) { toast('Those files aren\u2019t audio \u2014 pick mp3 / m4a / wav / ogg files.', 'warn'); return; }
 
   /* Skip duplicates of files that are already waiting or uploading
-     (same name + size) \u2014 dragging the same songs in twice used to
-     upload them twice. */
+     (matched by name + size). */
   const inFlight = new Set(state.uploads
     .filter(u => ['waiting', 'reading', 'uploading', 'saving'].includes(u.status))
     .map(u => u.name + ':' + u.size));

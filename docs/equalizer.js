@@ -99,9 +99,8 @@ async function eqInitGraph() {
       return f;
     });
     // series chain: source -> preamp -> f0 -> f1 -> ... -> f9 -> destination
-    // The source MUST feed the chain: an unconnected MediaElementSource
-    // stalls the element's pipeline — the song freezes while the element
-    // still reports "playing" (fixed 2026-11-27, see equalizer-playback.spec.js).
+    // The source must feed the chain; an unconnected MediaElementSource
+    // stalls the <audio> element's media pipeline.
     eqPreampNode.connect(eqFilterNodes[0]);
     for (let i = 1; i < eqFilterNodes.length; i++) eqFilterNodes[i - 1].connect(eqFilterNodes[i]);
     eqFilterNodes[eqFilterNodes.length - 1].connect(ctx.destination);

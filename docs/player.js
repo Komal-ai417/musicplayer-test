@@ -1,7 +1,7 @@
 'use strict';
 /* ============================================================
    player.js - the audio engine + bottom player bar
-   Songs now play through short-lived signed links minted by
+   Songs play through short-lived signed links minted by
    the "songs" Edge Function - the browser never sees GitHub
    URLs or any token.
    ============================================================ */

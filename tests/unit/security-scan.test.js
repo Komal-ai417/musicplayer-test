@@ -172,7 +172,7 @@ describe('service worker', () => {
     ]) {
       expect(html).toContain(needle);
     }
-    // no CDN scripts anymore: everything is self-hosted + version-pinned
+    // all scripts are self-hosted and version-pinned (no external CDN)
     expect(html).not.toMatch(/<script[^>]+src="https?:\/\//);
     // app.js registers the service worker
     expect(read('../../docs/app.js')).toMatch(/serviceWorker/);
@@ -205,12 +205,12 @@ describe('Edge Function rate limits', () => {
   }
 });
 
-/* ---------- regression locks for the v4 audit fixes ---------- */
+/* ---------- Edge Function & client security invariants ---------- */
 describe('v4 audit fixes (locked in)', () => {
   it('songs delete falls through to the row delete ONLY on meta 404 (V2)', () => {
     const src = read('../../supabase/functions/songs/index.ts');
     expect(src).toMatch(/meta\.status === 404/);
-    // the old buggy shape must not come back
+    // require an explicit 404 metadata check before removing the DB row
     expect(src).not.toMatch(/if \(meta\.ok && meta\.data\?\.sha\)/);
   });
 
@@ -235,7 +235,7 @@ describe('v4 audit fixes (locked in)', () => {
     const src = stripJsComments(read('../../supabase/functions/upload-song/index.ts'));
     expect(src).toMatch(/SAFE_COVER_RE/);
     expect(src).toContain('data:image\\/(?:jpeg|jpg|png|webp|gif);base64');
-    expect(src).not.toMatch(/startsWith\('data:image\/'\)/);   // the weak prefix check must be gone from CODE
+    expect(src).not.toMatch(/startsWith\('data:image\/'\)/);   // disallow loose data:image/ prefix checks in favour of SAFE_COVER_RE
     expect(src).toMatch(/sniffsAsAudio/);
   });
 

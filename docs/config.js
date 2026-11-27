@@ -1,5 +1,5 @@
 /* ============================================================
-   OUR MUSIC - SETTINGS (v2, security upgrade)
+   OUR MUSIC - SETTINGS
 
    Only these two values identify your Supabase project.
    The anon key is DESIGNED to be public - it is not a secret.
