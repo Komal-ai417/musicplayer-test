@@ -123,6 +123,16 @@ describe('sortSongsBy', () => {
   it('album: missing album sorts last (asc)', () => {
     expect(sortSongsBy(songs, { key: 'album', dir: 'asc' }).map((s) => s.id)).toEqual(['1', '2', '3']);
   });
+  it('preserves numeric order, stable ties and blank fields for every text key', () => {
+    for (const key of ['title', 'artist', 'album']) {
+      const rows = ['Track 10', ' track 2 ', 'TRACK 02', '  ', null]
+        .map((value, id) => ({ id, [key]: value }));
+      const ids = (dir) => sortSongsBy(rows, { key, dir }).map((row) => row.id);
+      expect(ids('asc')).toEqual([1, 2, 0, 3, 4]);
+      expect(ids('desc')).toEqual([3, 4, 0, 1, 2]);
+      expect(rows.map((row) => row.id)).toEqual([0, 1, 2, 3, 4]);
+    }
+  });
   it('duration desc: longest first; asc reverses', () => {
     expect(sortSongsBy(songs, { key: 'duration', dir: 'desc' }).map((s) => s.id)).toEqual(['2', '3', '1']);
     expect(sortSongsBy(songs, { key: 'duration', dir: 'asc' }).map((s) => s.id)).toEqual(['1', '3', '2']);
