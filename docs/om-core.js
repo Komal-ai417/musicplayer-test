@@ -107,17 +107,17 @@ function sortSongsBy(list, sort) {
         dir * ((Date.parse(a.created_at || '') || 0) - (Date.parse(b.created_at || '') || 0)));
       break;
     case 'title':
-      out.sort((a, b) => dir * songSortStr(a.title, '\uFFFF')
-        .localeCompare(songSortStr(b.title, '\uFFFF'), undefined, COLL));
-      break;
     case 'artist':
-      out.sort((a, b) => dir * songSortStr(a.artist, '\uFFFFUnknown artist')
-        .localeCompare(songSortStr(b.artist, '\uFFFFUnknown artist'), undefined, COLL));
+    case 'album': {
+      // Resolve the locale and numeric options once for this sort.
+      const compare = new Intl.Collator(undefined, COLL).compare;
+      const key = sort.key;
+      const fallback = key === 'artist' ? '\uFFFFUnknown artist'
+        : key === 'album' ? '\uFFFF\u2014' : '\uFFFF';
+      out.sort((a, b) => dir * compare(
+        songSortStr(a[key], fallback), songSortStr(b[key], fallback)));
       break;
-    case 'album':
-      out.sort((a, b) => dir * songSortStr(a.album, '\uFFFF\u2014')
-        .localeCompare(songSortStr(b.album, '\uFFFF\u2014'), undefined, COLL));
-      break;
+    }
     case 'duration':
       out.sort((a, b) => dir * ((a.duration_sec || 0) - (b.duration_sec || 0)));
       break;
